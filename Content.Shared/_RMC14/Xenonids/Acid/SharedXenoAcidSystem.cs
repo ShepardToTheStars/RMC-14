@@ -34,6 +34,7 @@ using Content.Shared._RMC14.Chemistry;
 using Content.Shared._RMC14.Vehicle;
 using Robust.Shared.Audio.Systems;
 using Robust.Shared.Audio;
+using Content.Shared._RMC14.Xenonids.Weeds;
 
 namespace Content.Shared._RMC14.Xenonids.Acid;
 
@@ -140,6 +141,13 @@ public abstract partial class SharedXenoAcidSystem : EntitySystem
                 _popup.PopupClient(Loc.GetString("cm-xeno-acid-not-corrodible", ("target", target)), xeno, xeno, PopupType.SmallCaution);
                 return;
             }
+        }
+
+        // If the target is a weeded wall, target the underlying wall instead. Weeds aren't dissolvable anyways.
+        if (TryComp<XenoWallWeedsComponent>(target, out var weeds) &&
+            weeds?.AttachedTo is { } wall)
+        {
+            target = wall;
         }
 
         if (xeno.Owner != args.Performer ||

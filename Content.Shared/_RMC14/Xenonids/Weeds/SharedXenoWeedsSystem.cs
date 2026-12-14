@@ -39,6 +39,11 @@ using Robust.Shared.Timing;
 using System.Linq;
 using System.Numerics;
 using Content.Shared._RMC14.Vents;
+using Content.Shared.Interaction;
+using Content.Shared._RMC14.Xenonids.Construction.Nest;
+using Content.Shared.Actions;
+using Content.Shared._RMC14.Xenonids.Acid;
+using Content.Shared._RMC14.Xenonids.TailJab;
 
 namespace Content.Shared._RMC14.Xenonids.Weeds;
 
@@ -53,6 +58,7 @@ public abstract partial class SharedXenoWeedsSystem : EntitySystem
     [Dependency] private EntityWhitelistSystem _entityWhitelist = default!;
     [Dependency] private SharedGameTicker _gameTicker = default!;
     [Dependency] private SharedXenoHiveSystem _hive = default!;
+    [Dependency] private SharedInteractionSystem _interaction = default!;
     [Dependency] private SharedMapSystem _mapSystem = default!;
     [Dependency] private MovementSpeedModifierSystem _movementSpeed = default!;
     [Dependency] private INetManager _net = default!;
@@ -107,6 +113,9 @@ public abstract partial class SharedXenoWeedsSystem : EntitySystem
 
         SubscribeLocalEvent<XenoWallWeedsComponent, ComponentRemove>(OnWallWeedsRemove);
         SubscribeLocalEvent<XenoWallWeedsComponent, EntityTerminatingEvent>(OnWallWeedsRemove);
+        SubscribeLocalEvent<XenoWallWeedsComponent, ActivateInWorldEvent>(OnWeededWallActivateInWorld);
+        SubscribeLocalEvent<XenoWallWeedsComponent, InteractHandEvent>(OnWeededWallInteractHand, before: [typeof(XenoNestSystem)]);
+        SubscribeLocalEvent<XenoWallWeedsComponent, InteractUsingEvent>(OnWeededWallInteractUsing, before: [typeof(XenoNestSystem)]);
 
         SubscribeLocalEvent<XenoWeedableComponent, AnchorStateChangedEvent>(OnWeedableAnchorStateChanged);
         SubscribeLocalEvent<XenoWeedableComponent, ComponentRemove>(OnWeedableRemove);
@@ -269,6 +278,45 @@ public abstract partial class SharedXenoWeedsSystem : EntitySystem
         {
             Dirty(ent.Comp.SourceWeeds.Value, weeds);
         }
+    }
+
+    private void OnWeededWallInteractHand(Entity<XenoWallWeedsComponent> ent, ref InteractHandEvent args)
+    {
+        if (args.Handled)
+            return;
+
+        if (ent.Comp.AttachedTo is not { } wall)
+            return;
+
+        var ev = new InteractHandEvent(args.User, wall);
+        RaiseLocalEvent(wall, ev);
+        args.Handled = ev.Handled;
+    }
+
+    private void OnWeededWallActivateInWorld(Entity<XenoWallWeedsComponent> ent, ref ActivateInWorldEvent args)
+    {
+        if (args.Handled)
+            return;
+
+        if (ent.Comp.AttachedTo is not { } wall)
+            return;
+
+        var ev = new ActivateInWorldEvent(args.User, wall, args.Complex);
+        RaiseLocalEvent(wall, ev);
+        args.Handled = ev.Handled;
+    }
+
+    private void OnWeededWallInteractUsing(Entity<XenoWallWeedsComponent> weeds, ref InteractUsingEvent args)
+    {
+        if (args.Handled)
+            return;
+
+        if (weeds.Comp.AttachedTo is not { } wall)
+            return;
+
+        // Optimization question for later: Can we set checkCanInteract and checkCanUse to false? Since
+        // for this handled InteractUsingEvent to fire, it would have checked those already probably.
+        args.Handled = _interaction.InteractUsing(args.User, args.Used, wall, args.ClickLocation);
     }
 
     private void OnWeedableAnchorStateChanged(Entity<XenoWeedableComponent> weedable, ref AnchorStateChangedEvent args)

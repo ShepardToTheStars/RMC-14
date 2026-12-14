@@ -43,6 +43,7 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
     [Dependency] private SharedAudioSystem _audio = default!;
     [Dependency] private DamageableSystem _damageable = default!;
     [Dependency] private SharedDoAfterSystem _doAfter = default!;
+    [Dependency] private SharedInteractionSystem _interaction = default!;
     [Dependency] private INetManager _net = default!;
     [Dependency] private OccluderSystem _occluder = default!;
     [Dependency] private SharedPhysicsSystem _physics = default!;
@@ -99,10 +100,6 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
         SubscribeLocalEvent<XenoAcidHoleWallComponent, InteractUsingEvent>(OnWallInteractUsing, before: [typeof(XenoNestSystem)]);
         SubscribeLocalEvent<XenoAcidHoleWallComponent, RMCRepairableTargetAttemptEvent>(OnWallRepairAttempt);
         SubscribeLocalEvent<XenoAcidHoleWallComponent, EntityTerminatingEvent>(OnWallTerminating);
-
-        SubscribeLocalEvent<XenoWallWeedsComponent, ActivateInWorldEvent>(OnWeededWallActivateInWorld);
-        SubscribeLocalEvent<XenoWallWeedsComponent, InteractHandEvent>(OnWeededWallInteractHand, before: [typeof(XenoNestSystem)]);
-        SubscribeLocalEvent<XenoWallWeedsComponent, InteractUsingEvent>(OnWeededWallInteractUsing, before: [typeof(XenoNestSystem)]);
     }
 
     public bool HasActiveHole(EntityUid wall)
@@ -242,18 +239,20 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
 
     private void OnHoleActivateInWorld(Entity<XenoAcidHoleComponent> hole, ref ActivateInWorldEvent args)
     {
-        if (args.Handled)
-            return;
-
-        args.Handled = true;
-
-        if (_net.IsClient)
+        if (args.Handled || _net.IsClient)
             return;
 
         if (TryStartBreak(args.User, hole))
+        {
+            args.Handled = true;
             return;
+        }
 
-        TryStartCrawl(args.User, hole);
+        if (TryStartCrawl(args.User, hole))
+        {
+            args.Handled = true;
+            return;
+        }
     }
 
     private void OnHoleCrawlDoAfter(Entity<XenoAcidHoleComponent> hole, ref XenoAcidHoleCrawlDoAfterEvent args)
@@ -273,30 +272,47 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
 
     private void OnHoleInteractUsing(Entity<XenoAcidHoleComponent> hole, ref InteractUsingEvent args)
     {
-        if (args.Handled)
+        if (args.Handled || _net.IsClient)
             return;
 
-        args.Handled = true;
-
-        if (_net.IsClient)
+        // If the wall hole doesn't have a wall associated with it... uh... how?
+        if (hole.Comp.Wall is not { } wall)
             return;
 
+        // Since this is the hole entity, just delegate it to the wall entity as a new interaction event if a welder is used.
+        // We still want to consider this event handled since we're delegating to another entity.
         if (HasComp<WelderComponent>(args.Used))
         {
-            _popup.PopupEntity(Loc.GetString("rmc-acid-hole-repair-requires-nailgun"), hole.Owner, args.User, PopupType.MediumCaution);
+            // Optimization question for later: Can we set checkCanUse to false? Since for this handled InteractUsingEvent to fire
+            // it would have checked that already.
+            // checkCanInteract is set to true because otherwise, the wall itself blocks LoS to the acid hole from certain directions.
+            _interaction.InteractUsing(args.User, args.Used, wall, args.ClickLocation, checkCanInteract: false);
+            args.Handled = true;
             return;
         }
 
         if (HasComp<NailgunComponent>(args.Used))
         {
             TryStartRepair(args.User, args.Used, hole);
+            args.Handled = true;
             return;
         }
 
-        if (TryStartBreak(args.User, hole))
+        // If the user is not a xeno, just return at this point.
+        if (!_xenoQuery.HasComp(args.User))
             return;
 
-        TryStartCrawl(args.User, hole);
+        if (TryStartBreak(args.User, hole))
+        {
+            args.Handled = true;
+            return;
+        }
+
+        if (TryStartCrawl(args.User, hole))
+        {
+            args.Handled = true;
+            return;
+        }
     }
 
     private void OnHoleRepairDoAfter(Entity<XenoAcidHoleComponent> hole, ref XenoAcidHoleRepairDoAfterEvent args)
@@ -698,91 +714,56 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
 
     private void OnWallActivateInWorld(Entity<XenoAcidHoleWallComponent> wall, ref ActivateInWorldEvent args)
     {
-        if (args.Handled)
+        if (args.Handled || _net.IsClient)
             return;
 
         if (!TryGetActiveHole(wall, out var hole))
             return;
 
-        args.Handled = true;
-
-        if (_net.IsClient)
-            return;
-
         if (TryStartBreak(args.User, hole))
+        {
+            args.Handled = true;
             return;
+        }
 
-        TryStartCrawl(args.User, hole);
+        if (TryStartCrawl(args.User, hole))
+        {
+            args.Handled = true;
+            return;
+        }
+
     }
 
     private void OnWallInteractUsing(Entity<XenoAcidHoleWallComponent> wall, ref InteractUsingEvent args)
     {
-        if (args.Handled)
+        if (args.Handled || _net.IsClient)
             return;
 
         if (!TryGetActiveHole(wall, out var hole))
             return;
 
-        args.Handled = true;
-
-        if (_net.IsClient)
-            return;
-
-        if (HasComp<WelderComponent>(args.Used))
-        {
-            _popup.PopupEntity(Loc.GetString("rmc-acid-hole-repair-requires-nailgun"), wall.Owner, args.User, PopupType.MediumCaution);
-            return;
-        }
-
         if (HasComp<NailgunComponent>(args.Used))
         {
+            args.Handled = true;
             TryStartRepair(args.User, args.Used, hole);
             return;
         }
 
+        // If the user is not a xeno, just return at this point.
+        if (!_xenoQuery.HasComp(args.User))
+            return;
+
         if (TryStartBreak(args.User, hole))
-            return;
-
-        TryStartCrawl(args.User, hole);
-    }
-
-    private void OnWeededWallActivateInWorld(Entity<XenoWallWeedsComponent> weeds, ref ActivateInWorldEvent args)
-    {
-        if (args.Handled ||
-            !TryGetWeededWallWithActiveHole(weeds.Owner, out var wall))
         {
+            args.Handled = true;
             return;
         }
 
-        var ev = new ActivateInWorldEvent(args.User, wall.Owner, args.Complex);
-        RaiseLocalEvent(wall.Owner, ev);
-        args.Handled = ev.Handled;
-    }
-
-    private void OnWeededWallInteractHand(Entity<XenoWallWeedsComponent> weeds, ref InteractHandEvent args)
-    {
-        if (args.Handled ||
-            !TryGetWeededWallWithActiveHole(weeds.Owner, out var wall))
+        if (TryStartCrawl(args.User, hole))
         {
+            args.Handled = true;
             return;
         }
-
-        var ev = new InteractHandEvent(args.User, wall.Owner);
-        RaiseLocalEvent(wall.Owner, ev);
-        args.Handled = ev.Handled;
-    }
-
-    private void OnWeededWallInteractUsing(Entity<XenoWallWeedsComponent> weeds, ref InteractUsingEvent args)
-    {
-        if (args.Handled ||
-            !TryGetWeededWallWithActiveHole(weeds.Owner, out var wall))
-        {
-            return;
-        }
-
-        var ev = new InteractUsingEvent(args.User, args.Used, wall.Owner, args.ClickLocation);
-        RaiseLocalEvent(wall.Owner, ev);
-        args.Handled = ev.Handled;
     }
 
     private void OnWallRepairAttempt(Entity<XenoAcidHoleWallComponent> wall, ref RMCRepairableTargetAttemptEvent args)
@@ -794,21 +775,6 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
         args.Popup = _xenoQuery.HasComp(args.User)
             ? Loc.GetString("rmc-acid-hole-repair-blocked")
             : Loc.GetString("rmc-acid-hole-repair-requires-nailgun");
-    }
-
-    private bool TryGetWeededWallWithActiveHole(EntityUid weeds, out Entity<XenoAcidHoleWallComponent> wall)
-    {
-        wall = default;
-        if (!TryComp(weeds, out XenoNestSurfaceComponent? surface) ||
-            surface.Weedable is not { Valid: true } coveredWall ||
-            !TryComp<XenoAcidHoleWallComponent>(coveredWall, out var wallComp) ||
-            !HasActiveHole((coveredWall, wallComp)))
-        {
-            return false;
-        }
-
-        wall = (coveredWall, wallComp);
-        return true;
     }
 
     private bool TryGetActiveHole(Entity<XenoAcidHoleWallComponent> wall, out Entity<XenoAcidHoleComponent> hole)
@@ -825,10 +791,17 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
         return true;
     }
 
-    private void TryStartCrawl(EntityUid user, Entity<XenoAcidHoleComponent> hole)
+    /// <summary>
+    /// If the xeno is small enough, it will check if the wall is traversible and that the xeno is in range, and then
+    /// start the doafter to crawl through if it meets those conditions.
+    /// </summary>
+    /// <param name="user">The entity trying to crawl through the acid hole.</param>
+    /// <param name="hole">The acid hole being crawled through.</param>
+    /// <returns>True if the entity is eligible to start to crawl through the hole. Otherwise, false.</returns>
+    private bool TryStartCrawl(EntityUid user, Entity<XenoAcidHoleComponent> hole)
     {
         if (!CanCrawl(user, hole))
-            return;
+            return false;
 
         var ev = new XenoAcidHoleCrawlDoAfterEvent();
         var doAfter = new DoAfterArgs(EntityManager, user, hole.Comp.CrawlDelay, ev, hole, hole)
@@ -837,7 +810,7 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
             DuplicateCondition = DuplicateConditions.SameEvent
         };
 
-        _doAfter.TryStartDoAfter(doAfter);
+        return _doAfter.TryStartDoAfter(doAfter);
     }
 
     private bool CanCrawl(EntityUid user, Entity<XenoAcidHoleComponent> hole)
@@ -863,6 +836,13 @@ public sealed partial class XenoAcidHoleSystem : EntitySystem
         return true;
     }
 
+    /// <summary>
+    /// If the xeno is big enough, will check and then attempt to break open the wall associated with a hole.
+    /// </summary>
+    /// <param name="user">The entity attempting to break the hole with a wall in it.</param>
+    /// <param name="hole">The acid hole entity.</param>
+    /// <returns>True if the entity is eligible to start breaking the wall associated with the hole. 
+    /// Otherwise, false. It will also return false if there is no hole in the wall.</returns>
     private bool TryStartBreak(EntityUid user, Entity<XenoAcidHoleComponent> hole)
     {
         if (!TryGetHoleWall(hole, out var wall))
